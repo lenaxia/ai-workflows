@@ -152,6 +152,18 @@ jobs:
             # refs/tags/v0.2.5 -> v0.2.5
             v="${GITHUB_REF##*/}"
           fi
+          # workflow_dispatch safety (v0.2.31 lesson): a manual dispatch with
+          # --ref main carries GITHUB_REF=refs/heads/main, so the ref-derived
+          # default became "main" and every consumer sync PR pinned callers to
+          # the MUTABLE main ref — violating the pin-by-tag convention. When
+          # the resolved version is not a tag, fall back to the highest tag.
+          case "$v" in
+            v[0-9]*) ;;
+            *)
+              v="$(git ls-remote --tags origin 'v[0-9]*' | sed 's|.*refs/tags/||' | sort -V | tail -1)"
+              echo "Ref-derived version is not a tag — fell back to latest tag: $v"
+              ;;
+          esac
           echo "v=$v" >> "$GITHUB_OUTPUT"
           echo "Resolved version: $v"
 
@@ -443,6 +455,19 @@ jobs:
             # Use the pushed tag ref name (e.g. refs/tags/v0.2.0 -> v0.2.0)
             echo "v=${GITHUB_REF##*/}" >> "$GITHUB_OUTPUT"
           fi
+          # workflow_dispatch safety (v0.2.31 lesson): dispatching with --ref
+          # main carries GITHUB_REF=refs/heads/main, so the ref-derived
+          # default became "main" and the consumer sync PRs pinned callers to
+          # the MUTABLE main ref — violating the pin-by-tag convention. When
+          # the resolved version is not a tag, fall back to the highest tag.
+          case "$v" in
+            v[0-9]*) ;;
+            *)
+              v="$(git ls-remote --tags origin 'v[0-9]*' | sed 's|.*refs/tags/||' | sort -V | tail -1)"
+              echo "Ref-derived version is not a tag — fell back to latest tag: $v"
+              ;;
+          esac
+          echo "v=$v" >> "$GITHUB_OUTPUT"
 
       - name: Set up Go
         if: steps.target.outputs.skip != 'true'
