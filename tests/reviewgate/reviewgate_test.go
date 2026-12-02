@@ -268,11 +268,12 @@ func TestClassifyLane_ReadsDiffFromStdin(t *testing.T) {
 // --- review-state.sh ----------------------------------------------------------
 
 // gateStateEnv builds the common invocation env: fixture dir + repo.
-func gateStateEnv(fixtureDir string) []string {
-	return []string{
+func gateStateEnv(fixtureDir string, extra ...string) []string {
+	env := []string{
 		"REVIEW_STATE_FROM_FILE=" + fixtureDir,
 		"REPOSITORY=lenaxia/test",
 	}
+	return append(env, extra...)
 }
 
 // TestReviewState_RoundsCountsHeadPinnedVerdicts pins the rounds contract:
@@ -798,4 +799,94 @@ func TestReconcileLedger_OnlyBotMarkerCommentsCount(t *testing.T) {
 	if got := reconLen(m, "open_blocking"); got != 0 {
 		t.Errorf("unmarked/human ledger blocks must not count, got %d open", got)
 	}
+}
+
+// TestReviewState_CiStatusJobsAndNoise pins the v0.2.30 failure inventory:
+// on failure, ci-status appends `jobs=<failed job names>` (bounded to the
+// first 3 failed runs) and `noise=<allowlisted>/<total>` matched against the
+// repo's ci-noise allowlist — the reviewer starts from the inventory and
+// fully-allowlisted failures are deterministically pre-classified, removing
+// the last repetitive judgment (re-classifying known noise every round)
+// from the agent. Success/pending/none stay bare.
+func TestReviewState_CiStatusJobsAndNoise(t *testing.T) {
+	runs := `{"workflow_runs":[
+		{"id":100,"conclusion":"success","name":"CI"},
+		{"id":101,"conclusion":"failure","name":"Security scan"}
+	]}`
+	jobs := `{"jobs":[
+		{"name":"govulncheck (Go vulns)","conclusion":"failure"},
+		{"name":"Lint","conclusion":"success"}
+	]}`
+	t.Run("full allowlist match cites noise and inventory", func(t *testing.T) {
+		dir := writeGateFixtures(t, map[string]string{
+			"runs.json": runs,
+			"jobs.json": jobs,
+			"noise.txt": "# known pre-existing\ngovulncheck\n",
+		})
+		out, stderr, err := runGateScript(t, gateScriptPath(t, "review-state.sh"), "",
+			gateStateEnv(dir, "REVIEW_STATE_NOISE_FILE="+filepath.Join(dir, "noise.txt")), "ci-status", gateHeadSHA)
+		if err != nil {
+			t.Fatalf("ci-status failed: %v\nstderr: %s", err, stderr)
+		}
+		want := "ci=failure jobs=govulncheck (Go vulns) noise=1/1"
+		if got := strings.TrimSpace(out); got != want {
+			t.Errorf("ci-status = %q, want %q\nstderr: %s", got, want, stderr)
+		}
+	})
+	t.Run("partial match leaves room for agent triage", func(t *testing.T) {
+		dir := writeGateFixtures(t, map[string]string{
+			"runs.json": runs,
+			"jobs.json": jobs,
+			"noise.txt": "# some OTHER known noise\nflaky-e2e\n",
+		})
+		out, stderr, err := runGateScript(t, gateScriptPath(t, "review-state.sh"), "",
+			gateStateEnv(dir, "REVIEW_STATE_NOISE_FILE="+filepath.Join(dir, "noise.txt")), "ci-status", gateHeadSHA)
+		if err != nil {
+			t.Fatalf("ci-status failed: %v\nstderr: %s", err, stderr)
+		}
+		want := "ci=failure jobs=govulncheck (Go vulns) noise=0/1"
+		if got := strings.TrimSpace(out); got != want {
+			t.Errorf("ci-status = %q, want %q\nstderr: %s", got, want, stderr)
+		}
+	})
+	t.Run("no allowlist file means noise=0", func(t *testing.T) {
+		dir := writeGateFixtures(t, map[string]string{"runs.json": runs, "jobs.json": jobs})
+		out, stderr, err := runGateScript(t, gateScriptPath(t, "review-state.sh"), "",
+			gateStateEnv(dir), "ci-status", gateHeadSHA)
+		if err != nil {
+			t.Fatalf("ci-status failed: %v\nstderr: %s", err, stderr)
+		}
+		want := "ci=failure jobs=govulncheck (Go vulns) noise=0/1"
+		if got := strings.TrimSpace(out); got != want {
+			t.Errorf("ci-status = %q, want %q\nstderr: %s", got, want, stderr)
+		}
+	})
+	t.Run("all-success stays bare", func(t *testing.T) {
+		dir := writeGateFixtures(t, map[string]string{
+			"runs.json": `{"workflow_runs":[{"id":1,"conclusion":"success","name":"CI"}]}`,
+			"noise.txt": "govulncheck\n",
+		})
+		out, stderr, err := runGateScript(t, gateScriptPath(t, "review-state.sh"), "",
+			gateStateEnv(dir, "REVIEW_STATE_NOISE_FILE="+filepath.Join(dir, "noise.txt")), "ci-status", gateHeadSHA)
+		if err != nil {
+			t.Fatalf("ci-status failed: %v\nstderr: %s", err, stderr)
+		}
+		if got := strings.TrimSpace(out); got != "ci=success" {
+			t.Errorf("ci-status = %q, want bare ci=success\nstderr: %s", got, stderr)
+		}
+	})
+	t.Run("missing jobs fixture degrades to bare failure", func(t *testing.T) {
+		// Real ids present but no jobs inventory (fetch degraded): the
+		// pre-v0.2.30 bare contract survives — annotations are additive,
+		// never a new failure mode.
+		dir := writeGateFixtures(t, map[string]string{"runs.json": runs})
+		out, stderr, err := runGateScript(t, gateScriptPath(t, "review-state.sh"), "",
+			gateStateEnv(dir), "ci-status", gateHeadSHA)
+		if err != nil {
+			t.Fatalf("ci-status failed: %v\nstderr: %s", err, stderr)
+		}
+		if got := strings.TrimSpace(out); got != "ci=failure" {
+			t.Errorf("ci-status = %q, want bare ci=failure\nstderr: %s", got, stderr)
+		}
+	})
 }

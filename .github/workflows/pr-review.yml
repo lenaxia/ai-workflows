@@ -321,8 +321,13 @@ jobs:
           fi
           gate_round="$(.ai-workflows/scripts/review-gate/review-state.sh rounds "${PR_NUMBER}" 2>/dev/null || true)"
           gate_ci_raw="$(.ai-workflows/scripts/review-gate/review-state.sh ci-status "${PR_HEAD_SHA}" 2>/dev/null || true)"
+          # v0.2.30: ci-status may carry annotations on failure —
+          # `ci=failure jobs=<failed job names> noise=<allowlisted>/<total>`
+          # (see review-state.sh ci-status). Prefix match; the full annotated
+          # value rides into GATE_CI_STATUS so the prompt shows the failure
+          # inventory and check-verdict.sh normalizes to the state token.
           case "${gate_ci_raw}" in
-            ci=success|ci=failure|ci=pending|ci=none) gate_ci="${gate_ci_raw#ci=}" ;;
+            ci=success|ci=pending|ci=none|ci=failure*) gate_ci="${gate_ci_raw#ci=}" ;;
           esac
           # Reconciled ledger: open blocking/advisory findings, waivers,
           # rejected waivers, converged flag — the reviewer's ground truth for

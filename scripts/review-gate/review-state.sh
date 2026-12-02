@@ -44,6 +44,8 @@
 #
 #   A missing file is treated as an empty result. The <pr>/<sha> arguments
 #   are NOT re-validated against the fixtures — tests author the exact world
+#   jobs.json — GET repos/R/actions/runs/<id>/jobs (failed-run inventory;
+#   fixture-mode returns this array for ANY jobs route)
 #   they assert. Exit codes: 0 = answered, 1 = resolution failure (e.g.
 #   head-check mismatch, unresolvable PR head), 2 = usage error.
 #
@@ -56,17 +58,20 @@ set -euo pipefail
 
 BOT="${REVIEW_BOT_ACTOR:-github-actions[bot]}"
 FIXTURE="${REVIEW_STATE_FROM_FILE:-}"
+NOISE_FILE="${REVIEW_STATE_NOISE_FILE:-}"
 REPO="${REPOSITORY:-}"
 PR="${PR_NUMBER:-}"
 
 usage() {
   cat >&2 <<'EOF'
 usage: review-state.sh rounds <pr> [--repo R]
-       review-state.sh ci-status <sha> [--repo R]
+       review-state.sh ci-status <sha> [--repo R] [--noise-file F]
        review-state.sh head-check <sha> [--pr N] [--repo R]
 env: REPOSITORY (default repo), PR_NUMBER (head-check), REVIEW_BOT_ACTOR,
      REVIEW_STATE_FROM_FILE=<dir> (fixture mode: pull.json reviews.json
-     comments.json runs.json)
+     comments.json runs.json jobs.json), REVIEW_STATE_NOISE_FILE (default
+     .github/ci-noise.txt when present; one case-insensitive substring per
+     line, # comments)
 EOF
   exit 2
 }
@@ -81,6 +86,8 @@ while [ $# -gt 0 ]; do
     --pr=*)     PR="${1#*=}"; shift ;;
     --from-file) [ $# -ge 2 ] || usage; FIXTURE="$2"; shift 2 ;;
     --from-file=*) FIXTURE="${1#*=}"; shift ;;
+    --noise-file) [ $# -ge 2 ] || usage; NOISE_FILE="$2"; shift 2 ;;
+    --noise-file=*) NOISE_FILE="${1#*=}"; shift ;;
     -h|--help)  usage ;;
     *) if [ -z "$SUB" ]; then SUB="$1"; else POSITIONAL+=("$1"); fi; shift ;;
   esac
@@ -157,21 +164,68 @@ case "$SUB" in
     # The tokens are captured via command substitution (NOT a process
     # substitution) so set -e -o pipefail turns a gh outage or a malformed
     # fixture into a loud non-zero exit instead of a silent ci=none.
+    #
+    # Failure inventory + known-noise annotation (v0.2.30): on failure the
+    # line grows `jobs=<failed job names>` and `noise=<allowlisted>/<total>`
+    # — the reviewer starts from the failure inventory instead of reading
+    # logs to discover it, and fully-allowlisted failures (the repo's
+    # .github/ci-noise.txt, one case-insensitive substring per line) are
+    # deterministically marked, removing the last repetitive judgment
+    # (re-classifying the same known noise every round) from the agent.
+    # Job inventory is bounded to the first 3 failed runs; beyond that a
+    # `runs>3` marker keeps the call count finite.
     fail=0; run=0; any=0
+    declare -a failed_ids=() failed_names=()
     concls="$(fetch_pages "repos/$REPO/actions/runs?head_sha=$TARGET&per_page=100" "runs.json" \
-      | jq -r '(.workflow_runs? // .)[]? | (.conclusion // "RUNNING")')"
-    while IFS= read -r concl; do
+      | jq -r '(.workflow_runs? // .)[]? | [(.id|tostring), (.conclusion // "RUNNING"), (.name // "workflow")] | @tsv')"
+    while IFS=$'\t' read -r rid concl rname; do
       [ -n "$concl" ] || continue
       any=1
       case "$concl" in
-        failure|startup_failure|timed_out|action_required|cancelled) fail=1 ;;
+        failure|startup_failure|timed_out|action_required|cancelled)
+          fail=1; failed_ids+=("$rid"); failed_names+=("$rname") ;;
         RUNNING) run=1 ;;
       esac
     done <<< "$concls"
     if [ "$any" -eq 0 ]; then
       echo "ci=none"
     elif [ "$fail" -eq 1 ]; then
-      echo "ci=failure"
+      # Bounded failure inventory: job-level names for the first 3 failed
+      # runs (the jobs API is one call per run), then a `runs>3` marker.
+      local_nf="${NOISE_FILE:-}"
+      if [ -z "$local_nf" ] && [ -f ".github/ci-noise.txt" ]; then
+        local_nf=".github/ci-noise.txt"
+      fi
+      inv=""; total=0; matched=0; inventoried=0
+      for i in "${!failed_ids[@]}"; do
+        [ "$inventoried" -ge 3 ] && break
+        jobs_json="$(fetch_one "repos/$REPO/actions/runs/${failed_ids[$i]}/jobs?per_page=100" "jobs.json" || true)"
+        [ -n "$jobs_json" ] && [ "$jobs_json" != "{}" ] || continue
+        while IFS= read -r jname; do
+          [ -n "$jname" ] || continue
+          total=$((total + 1)); inv="${inv}${jname},"
+          if [ -n "$local_nf" ] && [ -f "$local_nf" ]; then
+            while IFS= read -r entry; do
+              [ -n "$entry" ] || continue
+              case "$entry" in \#*) continue ;; esac
+              if printf '%s' "$jname" | grep -qiF -- "$entry"; then
+                matched=$((matched + 1)); break
+              fi
+            done < "$local_nf"
+          fi
+        done < <(printf '%s' "$jobs_json" | jq -r '(.jobs? // .)[]? | select((.conclusion // "") as $c | $c != "success" and $c != "skipped" and $c != "RUNNING") | .name')
+        inventoried=$((inventoried + 1))
+      done
+      # Inventory only when the runs list carries real ids — minimal
+      # fixtures (id-less runs.json) and degraded API responses emit bare
+      # ci=failure, preserving the pre-v0.2.30 contract.
+      line="ci=failure"
+      if [ "${total}" -gt 0 ] && [ "${failed_ids[0]:-null}" != "null" ]; then
+        inv="${inv%,}"
+        line="$line jobs=$inv noise=${matched}/${total}"
+        [ "${#failed_ids[@]}" -gt 3 ] && line="$line runs>3"
+      fi
+      echo "$line"
     elif [ "$run" -eq 1 ]; then
       echo "ci=pending"
     else

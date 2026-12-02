@@ -497,11 +497,14 @@ gate_validate() {
   # --- e: CI claims vs injected GATE_CI_STATUS ---------------------------------
   if [ -z "${reason}" ] && [ -n "${GATE_CI_STATUS:-}" ]; then
     local claim st
+    # v0.2.30: GATE_CI_STATUS may carry annotations ("failure jobs=… noise=…")
+    # — normalize to the state token on BOTH sides before comparing.
+    local gate_st="${GATE_CI_STATUS%% *}"
     while IFS= read -r claim; do
       [ -n "${claim}" ] || continue
       st="$(printf '%s' "${claim}" | grep -Eio '(success|failure|pending|none)' | head -1 || true)"
       st="${st,,}"
-      if [ -n "${st}" ] && [ "${st}" != "${GATE_CI_STATUS,,}" ]; then
+      if [ -n "${st}" ] && [ "${st}" != "${gate_st}" ]; then
         reason="ci-claim-mismatch:${st}"
         break
       fi
