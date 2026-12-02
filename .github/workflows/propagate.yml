@@ -391,9 +391,6 @@ jobs:
         # propagate run failed in all 15 jobs on exactly this. An empty
         # token output is the designed tier-degradation signal.
         continue-on-error: true
-        # continue-on-error — same v0.2.31 tier-degradation fix as the
-        # consumer-matrix copy above.
-        continue-on-error: true
         id: app_token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
         with:
