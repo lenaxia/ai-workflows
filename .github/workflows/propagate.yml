@@ -90,8 +90,11 @@ jobs:
 
       - name: Generate app token
         # Mints a 1h installation token (Contents/PR/Workflows RW on every
-        # repo the app is installed on). A misconfigured key fails loudly
-        # here rather than silently degrading - that is intentional.
+        # repo the app is installed on). continue-on-error (v0.2.31): a
+        # rotated/invalid app key now degrades to tier 2 (AI_WORKFLOWS_PAT)
+        # exactly like the consumer-matrix job — the previous fail-loud
+        # intent predated a working tier 2 and left the dogfood pins
+        # stranded for weeks while every consumer sync succeeded.
         #
         # `owner:` is REQUIRED here too, not just in the consumer jobs:
         # without it the action mints a token scoped to ONLY this repository
@@ -104,6 +107,7 @@ jobs:
         # run 32009801496, where the repo-scoped mint 403'd every consumer
         # push until `owner:` was added there). Mint account-wide, exactly
         # like the consumer jobs.
+        continue-on-error: true
         id: app_token
         if: steps.appdetect.outputs.has_app == 'true'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
