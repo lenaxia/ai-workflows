@@ -385,7 +385,7 @@ func TestPrReviewVerifyStepIsAlwaysReachable(t *testing.T) {
 // exclude is the structural fix, not a workaround.
 func TestReusableWorkflowsExcludeAiWorkflowsFromIndex(t *testing.T) {
 	root := invRoot(t)
-	for _, wf := range []string{"pr-review.yml", "ai-comment.yml", "issue-opened.yml"} {
+	for _, wf := range []string{"pr-review.yml", "ai-comment.yml", "issue-opened.yml", "renovate-analysis.yml"} {
 		body := readWorkflowFile(t, root, wf)
 
 		// Identify the nested checkout by its step name (more stable than

@@ -30,10 +30,10 @@
 # The `uses:` ref MUST be a hardcoded tag (no vars context — see README
 # Lessons Learned #1). propagate.yml carries the tag bump forward in the
 # consumer's caller file on every release. Note: unlike the other reusable
-# workflows this one takes NO `version` input — it performs no nested
-# ai-workflows checkout (the opencode action needs nothing from this repo;
-# the prompt comes from the consumer's own .github/prompts/), so the tag in
-# the `uses:` ref IS the version.
+# workflows this one takes NO `version` input — the tag in the `uses:` ref
+# IS the version. Its nested ai-workflows checkout (for
+# scripts/opencode-cli/run.sh) pins `job.workflow_sha`, the commit that
+# defines the running job, so it always matches that tag.
 #
 # Why schedule/workflow_dispatch and NOT pull_request? The opencode action's
 # assertPermissions() requires the event actor (for pull_request events: the
@@ -109,6 +109,23 @@ jobs:
           # k8s-mechanic setup). Consumers that need the agent to push code
           # use ai-comment.yml instead.
           persist-credentials: false
+
+      - name: Checkout ai-workflows (pinned)
+        # Run OpenCode executes .ai-workflows/scripts/opencode-cli/run.sh.
+        # This workflow takes no `version` input, so it checks out the exact
+        # commit that defines the running job (job.workflow_sha — the
+        # caller's `uses:` tag, resolved) and run.sh always matches it.
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          repository: lenaxia/ai-workflows
+          ref: ${{ job.workflow_sha }}
+          path: .ai-workflows
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Keep ai-workflows out of consumer git index
+        # Same as pr-review.yml (issue #17 Bug B): the nested checkout
+        # carries its own .git and must never enter the consumer index.
+        run: printf '.ai-workflows/\n' >> .git/info/exclude
 
       - name: Resolve target PRs
         id: targets
