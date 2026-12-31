@@ -40,7 +40,7 @@
 # filter/prompts contract.
 
 name: ai-workflows
-version: v0.2.31
+version: v0.2.32
 
 vars:
   project_name: ai-workflows
